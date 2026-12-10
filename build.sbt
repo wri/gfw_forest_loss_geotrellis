@@ -169,22 +169,50 @@ assembly / assemblyMergeStrategy  := {
 // Settings from sbt-lighter plugin that will automate creating and submitting this job to EMR
 import sbtlighter._
 import com.amazonaws.services.elasticmapreduce.model.Tag
+import scala.sys.process.{Process, ProcessLogger}
+import scala.util.Try
+
+//  Email of whoever is signed in to AWS with SSO, from the end of their ARN
+//  (arn:aws:sts::058755926933:assumed-role/AWSReservedSSO_.../David.Gibbs@wri.org).
+//  Used for their S3 folder (the same folder the ArcPy client uses) and the wri:owner tag.
+//  sbt-lighter reads these when sbt starts, so this runs once per sbt session.
+lazy val awsSsoEmail: Option[String] =
+  Try(
+    Process(Seq("aws", "sts", "get-caller-identity", "--query", "Arn", "--output", "text"))
+      .!!(ProcessLogger(_ => ()))
+      .trim
+  ).toOption
+    .map(_.split("/").last)
+    .filter(_.contains("@"))
+
+lazy val awsUserFolder: String = awsSsoEmail.map(_.split("@").head).getOrElse {
+  println("[warn] No AWS SSO login found: EMR jars and logs would go to s3://wri-lcl-users/unknown-user/")
+  "unknown-user"
+}
+
+lazy val awsOwnerTag: String = awsSsoEmail.map(_.toLowerCase).getOrElse("gfw@wri.org")
+
+//  EMR clusters run in the land-research AWS account (058755926933).
+//  sbt-lighter's AWS SDK can't read SSO profiles, so export SSO credentials before starting sbt:
+//    export AWS_PROFILE=<your profile>
+//    aws sso login
+//    eval "$(aws configure export-credentials --format env)"
 
 //  Always check Spot prices for instance type and select subnet based on best price
-//  GFW subnet zone us-east-1a: subnet-00335589f5f424283
-//  GFW subnet zone us-east-1b: subnet-8c2b5ea1
-//  GFW subnet zone us-east-1c: subnet-08458452c1d05713b
-//  GFW subnet zone us-east-1d: subnet-116d9a4a
-//  GFW subnet zone us-east-1e: subnet-037b97cff4493e3a1
-//  GFW subnet zone us-east-1f: subnet-0360516ee122586ff
+//  Land-research public subnets:
+//  us-east-1a: subnet-077d15645388386b6 (ec2-job-runner)
+//  us-east-1b: subnet-05018eeb01bcd616e (data-science-instance, also used by the ArcPy client)
+//  us-east-1c: subnet-07ee869202bd4c2b9 (ec2-job-runner)
+//  us-east-1d: subnet-00c31ebfab33cbbe4 (ec2-job-runner)
+//  us-east-1e: subnet-050cfa3d415bd1d78 (ec2-job-runner)
+//  us-east-1f: subnet-0a6f8c1b775ebca4e (ec2-job-runner)
 
 sparkEmrRelease := "emr-6.1.0"
 sparkAwsRegion := "us-east-1"
 sparkEmrApplications := Seq("Spark", "Zeppelin", "Ganglia")
-sparkS3JarFolder := "s3://wri-users/dgibbs/geotrellis/jars"
-sparkS3LogUri := Some("s3://wri-users/dgibbs/geotrellis/logs")
-sparkSubnetId := Some("subnet-8c2b5ea1")
-sparkSecurityGroupIds := Seq("sg-00ca15563a40c5687", "sg-6c6a5911")
+sparkS3JarFolder := s"s3://wri-lcl-users/$awsUserFolder/geotrellis/jars"
+sparkS3LogUri := Some(s"s3://wri-lcl-users/$awsUserFolder/geotrellis/logs")
+sparkSubnetId := Some("subnet-05018eeb01bcd616e")
 sparkInstanceCount := 201 // 201 for carbonflux and carbon_sensitivity
 //sparkInstanceCount := 10 // for running test areas in EMR
 sparkMasterType := "r4.2xlarge"
@@ -194,11 +222,9 @@ sparkCoreEbsSize := Some(10)
 //sparkMasterPrice := Some(3.0320)
 sparkCorePrice := Some(0.532)
 sparkClusterName := s"geotrellis-treecoverloss"
-sparkEmrServiceRole := "EMR_DefaultRole"
-sparkInstanceRole := "EMR_EC2_DefaultRole"
-sparkJobFlowInstancesConfig := sparkJobFlowInstancesConfig.value.withEc2KeyName(
-  "dgibbs_wri"
-)
+sparkEmrServiceRole := "arn:aws:iam::058755926933:role/service-role/AmazonEMR-ServiceRole-20260803T135105"
+sparkInstanceRole := "AmazonEMR-InstanceProfile-20260803T135050"
+// No EC2 key pair: connect to cluster nodes with SSM Session Manager instead of SSH.
 
 //// For carbonflux runs
 //sparkEmrBootstrap := List(
@@ -213,16 +239,18 @@ sparkJobFlowInstancesConfig := sparkJobFlowInstancesConfig.value.withEc2KeyName(
 sparkEmrBootstrap := List(
   BootstrapAction(
     "Install GDAL 3.8.3 dependencies",
-    "s3://gfw-pipelines/geotrellis/bootstrap/gdal-3.8.3.sh",
+    "s3://wri-lcl-users/geotrellis/bootstrap/gdal-3.8.3.sh",
     "3.8.3"
   )
 )
 
 sparkRunJobFlowRequest := sparkRunJobFlowRequest.value
-  .withTags(new Tag("Project", "Global Forest Watch"))
   .withTags(new Tag("Job", "Carbon Flux Analysis Geotrellis"))
   .withTags(new Tag("Project Lead", "David Gibbs"))
   .withTags(new Tag("Name", "geotrellis-treecoverloss"))
+  .withTags(new Tag("wri:program", "Global Nature Watch"))
+  .withTags(new Tag("wri:project", "Forest Carbon Flux Model"))
+  .withTags(new Tag("wri:owner", awsOwnerTag))
 sparkEmrConfigs := List(
   // reference to example by geotrellis: https://github.com/geotrellis/geotrellis-spark-job.g8/blob/master/src/main/g8/build.sbt#L70-L91
 //  EmrConfig("spark").withProperties("maximizeResourceAllocation" -> "true"),
