@@ -254,10 +254,49 @@ sbt:geotrellis-wri> test:runMain org.globalforestwatch.summarystats.SummaryMain 
     
 ### EMR
 
-Before running review `sbtlighter` configuration in `build.sbt`, `reload` SBT session if modified.
+EMR clusters run in the WRI land-research AWS account. The cluster settings
+(instance types, subnet, roles, bootstrap script, Spark config) are in the
+`sbt-lighter` section of `build.sbt`; `reload` sbt after changing them.
 
-```sbt
-sbt:geotrellis-wri> sparkCreateCluster
-sbt:treecoverloss> sparkSubmitMain org.globalforestwatch.summarystats.SummaryMain annualupdate_minimal --features s3://gfw-files/2018_update/tsv/gadm36_1_1.csv --output s3://gfw-files/2018_update/results/summary --feature_type gadm --tcl
-sbt:treecoverloss> sparkSubmitMain org.globalforestwatch.summarystats.SummaryMain gladalerts --features s3://gfw-files/2018_update/tsv/wdpa__*.tsv --output s3://gfw-files/2018_update/results/summary  --feature_type wdpa --tcl --iso BRA
-```
+1. **Get credentials.** sbt-lighter's AWS SDK can't read SSO profiles, so export
+   temporary credentials into the shell first (needs AWS CLI v2):
+
+   ```sh
+   export AWS_PROFILE=<your profile>
+   aws sso login
+   eval "$(aws configure export-credentials --format env)"
+   ./sbt
+   ```
+
+   The credentials expire after about 12 hours. A running cluster isn't affected,
+   but sbt needs fresh ones to submit or terminate: exit sbt and repeat this step.
+
+2. **Check your folder.** When sbt loads, it reads your SSO name and uses
+   `s3://wri-lcl-users/<First.Last>/geotrellis/` for jars and EMR logs (the same
+   folder the ArcPy client uses). If it prints `[warn] No AWS SSO login found`,
+   exit and redo step 1.
+
+3. **Upload inputs** to `s3://wri-lcl-users/<First.Last>/geotrellis/input_features/`
+   and write outputs under `s3://wri-lcl-users/<First.Last>/geotrellis/results/`.
+
+4. **Run.** `sparkSubmitMain` builds the jar, uploads it, starts a cluster, and
+   terminates the cluster when the job finishes:
+
+   ```sbt
+   sbt:treecoverloss> sparkSubmitMain org.globalforestwatch.summarystats.SummaryMain treecoverloss --features s3://wri-lcl-users/<First.Last>/geotrellis/input_features/<file>.tsv --output s3://wri-lcl-users/<First.Last>/geotrellis/results/<run name> --tcd 2000 --threshold 30
+   ```
+
+   For a small test cluster, override the size first. The Spark settings in
+   `build.sbt` are tuned for 200 workers, so a few workers need bigger disks:
+
+   ```sbt
+   sbt:treecoverloss> set sparkInstanceCount := 4   // 1 master + 3 workers
+   sbt:treecoverloss> set sparkMasterEbsSize := Some(100)
+   sbt:treecoverloss> set sparkCoreEbsSize := Some(100)
+   ```
+
+   `sparkCreateCluster` instead starts a cluster that **stays up (and is billed)**
+   until you run `sparkTerminateCluster`; later `sparkSubmitMain` calls add jobs to it.
+
+Cluster nodes have no SSH key; use AWS Systems Manager Session Manager to open a
+shell on them.
