@@ -36,7 +36,15 @@ object FireAlertsCommand extends SummaryCommand {
       runAnalysis { spark =>
         val featureRDD = fireAlert.alertType match {
           case "viirs" | "modis" =>
-            FeatureRDD(fireAlert.alertSource, fireAlert.alertType, firesFeatureFilter, false, spark)
+            val fireRDD = FeatureRDD(fireAlert.alertSource, fireAlert.alertType, firesFeatureFilter, false, spark)
+            // A full (non change-only) run reads the whole fire archive, and
+            // FireAlertsAnalysis looks up raster values for every fire point
+            // before joining with the features. For small features (e.g. new
+            // RW areas), drop the points that can't be in any feature first.
+            if (FirePointPreFilter.isUseful(default.featureType, changeOnly))
+              FirePointPreFilter(fireRDD, default.featureUris, default.featureType, featureFilter, spark)
+            else
+              fireRDD
           case "burned_areas" =>
             val burnedAreasUris = fireAlert.alertSource
             FeatureRDD(
